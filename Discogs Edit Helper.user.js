@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Discogs Edit Helper
 // @namespace    https://github.com/chr1sx/Discogs-Edit-Helper
-// @version      2.2.2
+// @version      2.3
 // @description  Imports metadata from web stores and plain-text tracklists, extracts info from titles and assigns data to the appropriate fields
 // @author       chr1sx
 // @match        https://www.discogs.com/release/edit/*
@@ -109,6 +109,7 @@
         CFG_CAPITALIZE_BTN_FIELDS: 'discogs_helper_cfg_capitalize_btn_fields_v1',
         CFG_SPLIT_IMPORT:    'discogs_helper_cfg_split_import_v2',
         CFG_IMPORT_CREDITS:  'discogs_helper_cfg_import_credits_v1',
+        CFG_IMPORT_QUOTED_CREDITS: 'discogs_helper_cfg_import_quoted_credits_v1',
         CFG_IMPORT_STYLES:   'discogs_helper_cfg_import_styles_v1',
         CFG_IMPORT_AUTO_REMIXERS: 'discogs_helper_cfg_import_auto_remixers_v1',
         CFG_IMPORT_AUTO_FEAT:     'discogs_helper_cfg_import_auto_feat_v1',
@@ -134,6 +135,7 @@
         capitalizeBtnFields: { albumArtists: true, albumTitle: true, label: true, vaArtists: true, trackTitles: true, joiners: true, creditNames: true, trackCredits: true },
         splitImport: true,
         importCredits: true,
+        importQuotedCredits: true,
         importStyles: true,
         importAutoRemixers: true,
         importAutoFeat: true,
@@ -306,6 +308,8 @@
             state.splitImport = storedSplitImport !== null ? (storedSplitImport === '1') : true;
             const storedImportCredits = localStorage.getItem(STORAGE_KEYS.CFG_IMPORT_CREDITS);
             state.importCredits = storedImportCredits !== null ? (storedImportCredits === '1') : true;
+            const storedQuotedCredits = localStorage.getItem(STORAGE_KEYS.CFG_IMPORT_QUOTED_CREDITS);
+            state.importQuotedCredits = storedQuotedCredits !== null ? (storedQuotedCredits === '1') : true;
             const storedImportStyles = localStorage.getItem(STORAGE_KEYS.CFG_IMPORT_STYLES);
             state.importStyles = storedImportStyles !== null ? (storedImportStyles === '1') : true;
             const storedAutoRemixers = localStorage.getItem(STORAGE_KEYS.CFG_IMPORT_AUTO_REMIXERS);
@@ -2455,7 +2459,7 @@
         return pencilBtns.length;
     }
 
-    async function openSavedLinksIfNeeded(editableItems) {
+    async function openSavedLinksIfNeeded(editableItems, { onlyNeedingCapitalization = false } = {}) {
         const panel = document.getElementById('helper-panel');
         const anyInputSel = 'input[data-type="artist-name"], input.credit-artist-name-input, input[data-type="artist-name-credits"]';
 
@@ -2480,7 +2484,7 @@
             if (!displayedName) {
                 continue;
             }
-            if (capitalizeTitleString(displayedName) === displayedName) {
+            if (onlyNeedingCapitalization && capitalizeTitleString(displayedName) === displayedName) {
                 continue;
             }
             const container = item.closest('td') || item.parentElement;
@@ -2637,7 +2641,7 @@
         if (cf.albumArtists || cf.creditNames) {
             const albumItems = Array.from(document.querySelectorAll('li.editable_item'))
                 .filter(item => !Array.from(trackRowEls).some(row => row.contains(item)));
-            await openSavedLinksIfNeeded(albumItems);
+            await openSavedLinksIfNeeded(albumItems, { onlyNeedingCapitalization: true });
         }
 
         if (cf.vaArtists || cf.trackCredits) {
@@ -2646,7 +2650,7 @@
                 if (cf.vaArtists)    trackItems.push(...row.querySelectorAll('td.subform_track_artists li.editable_item'));
                 if (cf.trackCredits) trackItems.push(...row.querySelectorAll('td.subform_track_title li.editable_item'));
             }
-            await openSavedLinksIfNeeded(trackItems);
+            await openSavedLinksIfNeeded(trackItems, { onlyNeedingCapitalization: true });
         }
 
         if (cf.joiners) {
@@ -3299,6 +3303,15 @@
     const lastAction = state.actionHistory.pop();
     log(`Reverting last action (${lastAction.type})…`, 'info');
 
+    if (lastAction.type === 'catalogLookup') {
+        revertCatalogLookupAction(lastAction);
+        updateRevertButtons();
+        await clearInfoProcessing();
+        setInfoSingleLine('Done! Reverted catalog number', true);
+        log('Done! Reverted catalog number', 'success');
+        return;
+    }
+
     if (lastAction.type === 'durations') {
         let restored = 0;
         for (const change of lastAction.changes) {
@@ -3592,6 +3605,7 @@
     const allChanges = [];
     const allAddedArtistRemoveBtns = [];
     const historySnapshot = [...state.actionHistory].filter(a => a.type !== 'webImport');
+    const catalogActions = historySnapshot.filter(a => a.type === 'catalogLookup');
     state.actionHistory = [];
 
     for (const action of historySnapshot) {
@@ -3606,7 +3620,7 @@
             allDiscogsCreditRemoveBtns.push(...action.addedCreditRemoveBtns.filter(b => b?.isConnected));
     }
 
-    if (allChanges.length === 0 && allAddedArtistRemoveBtns.length === 0 && allDiscogsCreditRemoveBtns.length === 0) {
+    if (allChanges.length === 0 && allAddedArtistRemoveBtns.length === 0 && allDiscogsCreditRemoveBtns.length === 0 && catalogActions.length === 0) {
         updateRevertButtons();
         await clearInfoProcessing();
         setInfoSingleLine('No changes to revert', false);
@@ -3787,6 +3801,8 @@
         const qtyEl = document.querySelector('li[data-path^="/format/"] input[size="2"]');
         if (qtyEl && qtyEl.value !== '1') setReactValue(qtyEl, '1');
     }
+
+    for (const action of [...catalogActions].reverse()) revertCatalogLookupAction(action);
 
     updateRevertButtons();
     await clearInfoProcessing();
@@ -3971,6 +3987,10 @@
                             <input type="checkbox" id="cfg-import-credits" ${state.importCredits ? 'checked' : ''}>
                             <span>Credits</span>
                         </label>
+                        <label style="display:flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;white-space:nowrap;" title="Keep a name in quotation marks together as one artist in credits\ne.g. 'Disc and Hammer' stays a single credit instead of splitting at 'and'">
+                            <input type="checkbox" id="cfg-import-quoted-credits" ${state.importQuotedCredits ? 'checked' : ''}>
+                            <span>Quoted Names</span>
+                        </label>
                         <label style="display:flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;white-space:nowrap;" title="Enter genres and styles when importing from web stores">
                             <input type="checkbox" id="cfg-import-styles" ${state.importStyles ? 'checked' : ''}>
                             <span>Styles</span>
@@ -4098,6 +4118,11 @@
                 state.importCredits = importCreditsEl.checked;
                 try { localStorage.setItem(STORAGE_KEYS.CFG_IMPORT_CREDITS, state.importCredits ? '1' : '0'); } catch(e) {}
             }
+            const importQuotedCreditsEl = document.getElementById('cfg-import-quoted-credits');
+            if (importQuotedCreditsEl) {
+                state.importQuotedCredits = importQuotedCreditsEl.checked;
+                try { localStorage.setItem(STORAGE_KEYS.CFG_IMPORT_QUOTED_CREDITS, state.importQuotedCredits ? '1' : '0'); } catch(e) {}
+            }
             const importStylesEl = document.getElementById('cfg-import-styles');
             if (importStylesEl) {
                 state.importStyles = importStylesEl.checked;
@@ -4224,6 +4249,7 @@
             state.capitalizeBtnFields       = { albumArtists: true, albumTitle: true, label: true, vaArtists: true, trackTitles: true, joiners: true, creditNames: true, trackCredits: true };
             state.splitImport               = true;
             state.importCredits             = true;
+            state.importQuotedCredits       = true;
             state.importStyles              = true;
             state.importAutoRemixers        = true;
             state.importAutoFeat            = true;
@@ -4238,7 +4264,7 @@
                 STORAGE_KEYS.CFG_FEATURING, STORAGE_KEYS.CFG_REMIX, STORAGE_KEYS.CFG_REMIX_BY,
                 STORAGE_KEYS.CFG_REMIX_OPT, STORAGE_KEYS.CFG_SPLITTER, STORAGE_KEYS.CFG_CREDIT_SEP, STORAGE_KEYS.CFG_KEEP_UPPER,
                 STORAGE_KEYS.CFG_KEEP_LOWER, STORAGE_KEYS.CFG_MEASUREMENT_UNITS, STORAGE_KEYS.CFG_REMIX_SKIP_TERMS, STORAGE_KEYS.CFG_REMIX_CLEANUP_TERMS, STORAGE_KEYS.CFG_CLEAN_TITLE, STORAGE_KEYS.CFG_NOT_ON_LABEL_SKIPLIST,
-                STORAGE_KEYS.CFG_TIMEOUT, STORAGE_KEYS.CFG_START_COLLAPSED, STORAGE_KEYS.CFG_CAPITALIZE_FIELDS, STORAGE_KEYS.CFG_CAPITALIZE_BTN_FIELDS, STORAGE_KEYS.CFG_SPLIT_IMPORT, STORAGE_KEYS.CFG_IMPORT_CREDITS, STORAGE_KEYS.CFG_IMPORT_STYLES, STORAGE_KEYS.CFG_IMPORT_AUTO_REMIXERS, STORAGE_KEYS.CFG_IMPORT_AUTO_FEAT, STORAGE_KEYS.CFG_CAPITALIZE_MIXED, STORAGE_KEYS.CFG_IMPORT_AUTO_DESCR, STORAGE_KEYS.CFG_IMPORT_COUNTRY
+                STORAGE_KEYS.CFG_TIMEOUT, STORAGE_KEYS.CFG_START_COLLAPSED, STORAGE_KEYS.CFG_CAPITALIZE_FIELDS, STORAGE_KEYS.CFG_CAPITALIZE_BTN_FIELDS, STORAGE_KEYS.CFG_SPLIT_IMPORT, STORAGE_KEYS.CFG_IMPORT_CREDITS, STORAGE_KEYS.CFG_IMPORT_QUOTED_CREDITS, STORAGE_KEYS.CFG_IMPORT_STYLES, STORAGE_KEYS.CFG_IMPORT_AUTO_REMIXERS, STORAGE_KEYS.CFG_IMPORT_AUTO_FEAT, STORAGE_KEYS.CFG_CAPITALIZE_MIXED, STORAGE_KEYS.CFG_IMPORT_AUTO_DESCR, STORAGE_KEYS.CFG_IMPORT_COUNTRY
             ];
             keys.forEach(k => { try { localStorage.removeItem(k); } catch(e) {} });
             CFG_LIST_DEFS.forEach(def => { try { localStorage.removeItem(def.key + CFG_DELTA_SUFFIX); } catch (e) {} });
@@ -4267,6 +4293,8 @@
             if (splitImpEl) splitImpEl.checked = true;
             const credImpEl = document.getElementById('cfg-import-credits');
             if (credImpEl) credImpEl.checked = true;
+            const quotedCredImpEl = document.getElementById('cfg-import-quoted-credits');
+            if (quotedCredImpEl) quotedCredImpEl.checked = true;
             const stylesImpEl = document.getElementById('cfg-import-styles');
             if (stylesImpEl) stylesImpEl.checked = true;
             const autoDescrEl = document.getElementById('cfg-import-auto-descr');
@@ -6281,8 +6309,75 @@
         parts.push(...alphas);
         return parts.join(', ');
     }
+    const DH_QUOTE_CLOSERS = {
+        "'": ["'"],
+        '"': ['"'],
+        '\u2018': ['\u2019'],
+        '\u201C': ['\u201D'],
+        '\u201A': ['\u2018', '\u2019'],
+        '\u201E': ['\u201C', '\u201D'],
+        '\u201D': ['\u201D'],
+        '\u2019': ['\u2019'],
+        '\u00AB': ['\u00BB'],
+        '\u00BB': ['\u00AB'],
+        '\u2039': ['\u203A'],
+        '\u203A': ['\u2039'],
+        '\u300C': ['\u300D'],
+        '\u300E': ['\u300F']
+    };
+
+    function createQuotedNameMasker() {
+        const store = [];
+        const encode = (i) => 'QXQ' + String.fromCharCode(65 + (i % 26)) + (i >= 26 ? String.fromCharCode(65 + (Math.floor(i / 26) % 26)) : '') + 'QXQ';
+        const decode = (code) => {
+            const c = code.toUpperCase();
+            return (c.charCodeAt(0) - 65) + (c.length > 1 ? 26 * (c.charCodeAt(1) - 65) : 0);
+        };
+        const tokenRe = /QXQ([A-Z]{1,2})QXQ/gi;
+        const wholeTokenRe = /^QXQ([A-Z]{1,2})QXQ$/i;
+        const mask = (line) => {
+            if (!line || typeof line !== 'string') return line;
+            let out = '';
+            let i = 0;
+            while (i < line.length) {
+                const closers = DH_QUOTE_CLOSERS[line[i]];
+                const prev = line[i - 1];
+                const next = line[i + 1];
+                if (closers && next && !/\s/.test(next) && (!prev || /[\s(\[{,;:\/&+\-\u2013\u2014]/.test(prev))) {
+                    let end = -1;
+                    for (let k = i + 2; k < line.length; k++) {
+                        if (closers.includes(line[k]) && !/\s/.test(line[k - 1]) && !/[\p{L}\d]/u.test(line[k + 1] || '')) { end = k; break; }
+                    }
+                    if (end > 0) {
+                        const inner = line.slice(i + 1, end).trim();
+                        const entireLine = !line.slice(0, i).trim() && !line.slice(end + 1).replace(/[\s.,;:!]+/g, '');
+                        if (!entireLine && inner.length >= 2 && inner.length <= 80 && /\p{L}/u.test(inner) && !/\bby\b/i.test(inner) && !normalizeCreditRole(inner)) {
+                            store.push({ full: line.slice(i, end + 1), inner });
+                            out += encode(store.length - 1);
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+                out += line[i];
+                i++;
+            }
+            return out;
+        };
+        const unmask = (s) => (typeof s === 'string' ? s.replace(tokenRe, (m, code) => (store[decode(code)] ? store[decode(code)].full : m)) : s);
+        const unmaskName = (s) => {
+            if (typeof s !== 'string') return s;
+            const whole = s.trim().match(wholeTokenRe);
+            if (whole && store[decode(whole[1])]) return store[decode(whole[1])].inner;
+            return unmask(s);
+        };
+        return { mask, unmask, unmaskName };
+    }
+
     function parseCreditLines(lines) {
         const results = [];
+        const _qm = state.importQuotedCredits !== false ? createQuotedNameMasker() : null;
+        if (_qm) lines = lines.map(l => _qm.mask(l));
         const FALSE_CREDIT_NAME_RE = /^(?:credited\s+remixers?|various\s+remixers?|the\s+remixers?|(?:except\s+)?where\s+(?:otherwise\s+)?noted|as\s+(?:otherwise\s+)?noted|unless\s+(?:otherwise\s+)?noted|thanx?(?:\s+to)?|special\s+thanks(?:\s+to)?|thanks?(?:\s+to)?|n\/a|none|unknown)$/i;
         lines = lines.flatMap(l => {
             if (!/\.\s+[A-Z\[]/.test(l)) return [l];
@@ -6459,7 +6554,8 @@
                     const _byM = n.trim().match(/^(.+?)\s+\bby\b\s+\S/i);
                     if (_byM && normalizeCreditRole(_byM[1].trim())) return false;
                     return true;
-                });
+                })
+                .map(n => (_qm ? _qm.unmaskName(n) : n));
             };
             const _roleKwPat = 'writ(?:ten|ing)|mix(?:ed|ing)|master(?:ed|ing)|produc(?:ed|ing|tion)|record(?:ed|ing)|engineer(?:ed|ing)|arrang(?:ed|ing|ement)|programm(?:ed|ing)';
             const _roleKwSpaceRe = new RegExp(`\\b(${_roleKwPat})\\s+(${_roleKwPat})\\b`, 'gi');
@@ -6829,7 +6925,7 @@
                 }
             }
         }
-        return results;
+        return _qm ? results.map(r => ({ ...r, name: _qm.unmaskName(r.name), roles: Array.isArray(r.roles) ? r.roles.map(_qm.unmask) : r.roles })) : results;
     }
 
     const BANDCAMP_CATNO_RE = /\bcatalog(?:ue)?\.?\s*(?:number|no\.?|#)?\s*[:\-]?\s*#?\s*([A-Z][A-Z0-9]{0,9}(?:[\s\-][A-Z0-9]{1,10}){0,3})\b|\bcat\.?\s*(?:(?:no\.?|nr\.?|number)\s*[:\-]?\s*#?\s*([A-Z][A-Z0-9]{0,9}(?:[\s\-][A-Z0-9]{1,10}){0,3})|#\s*[:\-]?\s*([A-Z][A-Z0-9]{0,9}(?:[\s\-][A-Z0-9]{1,10}){0,3})|:\s*#?\s*([A-Z][A-Z0-9]{0,9}(?:[\s\-][A-Z0-9]{1,10}){0,3}))\b/i;
@@ -7289,8 +7385,128 @@
             isBandcampLabelPage, storeName: 'Bandcamp',
         };
     }
-    async function wiParseBeatport(url) {
-        const html = await wiCrossFetch(url);
+    async function wiFetchBeatportTracks(releaseId, trackUrls, ...tokens) {
+        const authTokens = [...new Set(tokens.map(t => String(t || '')).filter(Boolean))];
+        if (authTokens.length === 0) return [];
+        const apiBase = 'https://api.beatport.com/v4/catalog';
+        const apiGet = async (path, token) => JSON.parse(await wiCrossFetch(`${apiBase}${path}`, {
+            headers: { 'Accept': 'application/json', 'Authorization': `Bearer ${token}`, 'Referer': 'https://www.beatport.com/' }
+        }));
+        const isTrackObject = (t) => !!t && typeof t === 'object' && !!t.name;
+        if (releaseId) {
+            for (const token of authTokens) {
+                try {
+                    const all = [];
+                    for (let page = 1; page <= 10; page++) {
+                        const data = await apiGet(`/releases/${releaseId}/tracks/?page=${page}&per_page=100`, token);
+                        const batch = Array.isArray(data?.results) ? data.results.filter(isTrackObject) : [];
+                        all.push(...batch);
+                        if (!data?.next || batch.length === 0) break;
+                    }
+                    if (all.length > 0) return all;
+                } catch (e) {
+                    log(`Beatport tracks request failed (${e.message})${authTokens.length > 1 ? ', trying another session token' : ', trying track by track'}`, 'warning');
+                }
+            }
+        }
+        const ids = (trackUrls || []).map(u => String(u).match(/\/tracks\/(\d+)/)?.[1]).filter(Boolean);
+        if (ids.length === 0) return [];
+        for (const token of authTokens) {
+            const loaded = new Array(ids.length).fill(null);
+            for (let i = 0; i < ids.length; i += 5) {
+                await Promise.all(ids.slice(i, i + 5).map(async (id, k) => {
+                    try { loaded[i + k] = await apiGet(`/tracks/${id}/`, token); } catch (e) {}
+                }));
+            }
+            const tracks = loaded.map((t, i) => (isTrackObject(t) ? { ...t, number: i + 1 } : null)).filter(Boolean);
+            if (tracks.length > 0) {
+                if (tracks.length < ids.length) log(`Beatport: only ${tracks.length} of ${ids.length} tracks could be loaded`, 'warning');
+                return tracks;
+            }
+        }
+        return [];
+    }
+
+    function wiBeatportPageReleaseId(html) {
+        const m = String(html).match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+        if (!m) return null;
+        try {
+            const data = JSON.parse(m[1]);
+            const id = data?.props?.pageProps?.release?.id ?? data?.query?.id;
+            return id ? String(id) : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function wiBeatportAnonToken(html) {
+        const m = String(html).match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+        if (!m) return null;
+        try {
+            const data = JSON.parse(m[1]);
+            return data?.props?.pageProps?.anonSession?.access_token || null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function wiBeatportDomTracks(html) {
+        if (!html) return [];
+        const doc = wiParseHTML(html);
+        const root = doc.getElementById('main-content') || doc.body || doc.documentElement;
+        if (!root) return [];
+        const seen = new Set();
+        const tracks = [];
+        root.querySelectorAll('a[href*="/track/"]').forEach(a => {
+            const id = ((a.getAttribute('href') || '').match(/\/track\/[^/]+\/(\d+)/) || [])[1];
+            if (!id || seen.has(id)) return;
+            let row = a;
+            for (let i = 0; i < 12 && row; i++) {
+                if (row.classList && row.classList.contains('row')) break;
+                row = row.parentElement;
+            }
+            if (!row) return;
+            const rowText = (row.textContent || '').replace(/\s+/g, ' ').trim();
+            const durationMatch = rowText.match(/\d{1,2}:\d{2}/);
+            if (!durationMatch) return;
+            const numberEl = row.querySelector('[class*="NumberColumn"]');
+            const position = numberEl ? (numberEl.textContent || '').trim() : '';
+            const titleLink = row.querySelector('a[href*="/track/"]');
+            const baseTitle = (titleLink?.getAttribute('title') || '').trim() || (titleLink ? titleLink.textContent.trim() : '');
+            if (!baseTitle) return;
+            let mixName = '';
+            const mixEl = row.querySelector('[class*="MixName"]');
+            if (mixEl) mixName = (mixEl.textContent || '').trim();
+            const artists = [];
+            const seenArtist = new Set();
+            row.querySelectorAll('a[href*="/artist/"]').forEach(x => {
+                const name = (x.textContent || '').trim();
+                if (name && !seenArtist.has(name)) { seenArtist.add(name); artists.push(name); }
+            });
+            const [mins, secs] = durationMatch[0].split(':');
+            seen.add(id);
+            tracks.push({
+                number: position || String(tracks.length + 1),
+                name: baseTitle,
+                mix_name: mixName || undefined,
+                length_ms: (Number(mins) * 60 + Number(secs)) * 1000,
+                artists: artists.map(name => ({ name }))
+            });
+        });
+        return tracks;
+    }
+
+    async function wiParseBeatport(url, preloadedHtml = null) {
+        let html = preloadedHtml || await wiCrossFetch(url);
+        const liveToken = preloadedHtml ? wiBeatportAnonToken(preloadedHtml) : null;
+        if (preloadedHtml) {
+            const urlReleaseId = (String(url).match(/\/release\/[^/?#]+\/(\d+)/) || [])[1];
+            const pageReleaseId = wiBeatportPageReleaseId(preloadedHtml);
+            if (urlReleaseId && pageReleaseId && urlReleaseId !== pageReleaseId) {
+                log(`Beatport: the open page still holds release ${pageReleaseId} from earlier browsing, loading release ${urlReleaseId} directly`, 'info');
+                html = await wiCrossFetch(url);
+            }
+        }
         const doc = wiParseHTML(html);
         const splitBeatportGenre = (s) => s.replace(/\([^)]*\)/g, '').split('/').map(g => g.trim()).filter(Boolean);
 
@@ -7305,7 +7521,11 @@
                 const state = JSON.parse(nextEl.textContent);
                 const pp = state.props?.pageProps || {};
                 const rel = pp.release || pp.dehydratedState?.queries?.find(q => q.queryKey?.[0] === 'release')?.state?.data;
-                const jsonTracks = pp.tracks || pp.dehydratedState?.queries?.find(q => q.queryKey?.[0] === 'tracks')?.state?.data?.results;
+                const asTrackList = (arr) => (Array.isArray(arr) && arr.length > 0 && arr.every(t => t && typeof t === 'object' && t.name) ? arr : null);
+                let jsonTracks = asTrackList(pp.tracks)
+                    || asTrackList(pp.dehydratedState?.queries?.find(q => q.queryKey?.[0] === 'tracks')?.state?.data?.results)
+                    || (pp.dehydratedState?.queries || []).map(q => asTrackList(q?.state?.data?.results)).find(r => r && r.some(t => t.length_ms !== undefined)) || null;
+                const expectedTracks = Number(rel?.track_count) || 0;
 
                 if (rel) {
                     releaseData.title = rel.name || rel.title;
@@ -7325,6 +7545,30 @@
                     }
                     const BEATPORT_LAUNCH_DATE = '2005-01-07';
                     releaseData.preferPublishDate = !!(releaseData.date && releaseData.date < BEATPORT_LAUNCH_DATE && releaseData.publishDate && releaseData.publishDate >= BEATPORT_LAUNCH_DATE);
+                }
+
+                if (!jsonTracks && rel) {
+                    const releaseId = rel.id || (String(url).match(/\/(\d+)(?:[/?#]|$)/) || [])[1];
+                    const trackUrls = Array.isArray(rel.tracks) ? rel.tracks.filter(u => typeof u === 'string') : [];
+                    jsonTracks = await wiFetchBeatportTracks(releaseId, trackUrls, pp.anonSession?.access_token, liveToken);
+                    if (jsonTracks.length > 0) {
+                        log(`Beatport: loaded ${jsonTracks.length} tracks from the site API`, 'info');
+                        if (expectedTracks && expectedTracks !== jsonTracks.length) log(`Beatport: expected ${expectedTracks} tracks but loaded ${jsonTracks.length}`, 'warning');
+                    }
+                }
+
+                if ((!jsonTracks || jsonTracks.length === 0 || (expectedTracks && jsonTracks.length < expectedTracks)) && preloadedHtml) {
+                    const domTracks = wiBeatportDomTracks(preloadedHtml);
+                    if (domTracks.length > 0 && (!expectedTracks || domTracks.length === expectedTracks)) {
+                        jsonTracks = domTracks;
+                        log(`Beatport: loaded ${domTracks.length} tracks from the page tracklist`, 'info');
+                    } else if (domTracks.length > 0 && expectedTracks) {
+                        log(`Beatport: ignored ${domTracks.length} page tracklist rows because the release has ${expectedTracks} tracks`, 'warning');
+                    }
+                }
+
+                if ((!jsonTracks || jsonTracks.length === 0) && rel) {
+                    log('Beatport: the tracklist could not be loaded, so no tracks or styles were imported', 'warning');
                 }
 
                 if (jsonTracks && jsonTracks.length > 0) {
@@ -7358,11 +7602,27 @@
         }
 
         if (!releaseData.tags || releaseData.tags.length === 0) {
-            const genreSet = new Set();
-            doc.querySelectorAll('a[href*="/genre/"]').forEach(a => {
-                splitBeatportGenre(a.textContent).forEach(g => genreSet.add(g));
-            });
-            if (genreSet.size > 0) releaseData.tags = [...genreSet];
+            const navSelector = 'header, nav, footer, aside, [role="menu"], [role="navigation"], [data-testid^="header-"]';
+            const collectGenres = (sourceDoc) => {
+                const genreSet = new Set();
+                const mainEl = sourceDoc?.getElementById?.('main-content');
+                if (mainEl) {
+                    mainEl.querySelectorAll('a[href*="/genre/"]').forEach(a => {
+                        if (a.closest(navSelector)) return;
+                        splitBeatportGenre(a.textContent).forEach(g => genreSet.add(g));
+                    });
+                }
+                return genreSet;
+            };
+            let genreSet = collectGenres(doc);
+            if (genreSet.size === 0 && preloadedHtml && preloadedHtml !== html) {
+                genreSet = collectGenres(wiParseHTML(preloadedHtml));
+            }
+            if (genreSet.size > 6) {
+                log(`Beatport: ignored ${genreSet.size} genre links that look like site navigation`, 'warning');
+            } else if (genreSet.size > 0) {
+                releaseData.tags = [...genreSet];
+            }
         }
 
         return releaseData;
@@ -7704,8 +7964,17 @@
         const inputColor = isDark ? '#ddd' : '#222';
         const accentColor = isDark ? '#7fb2f5' : '#1d63b3';
 
+        const bpHostPanel = document.getElementById('helper-panel');
+        const bpOverlayEl = document.getElementById('dh-web-importer-overlay');
+        const bpOverlayVisible = !!bpOverlayEl && bpOverlayEl.getBoundingClientRect().width > 0;
+        const fromMainPanel = !bpOverlayVisible && !!bpHostPanel && bpHostPanel.contains(anchorEl);
+        const bpHeaderHtml = fromMainPanel
+            ? `<div class="dh-bulk-head"><strong>${dhIcon('catsearch', 14)}<span>Beatport Catalog Lookup</span></strong><button type="button" id="dh-bp-close" aria-label="Close">${dhIcon('close', 14)}</button></div>`
+            : '';
+
         const panel = document.createElement('div');
         panel.id = 'dh-wi-beatport-panel';
+        if (fromMainPanel) panel.classList.add('dh-bp-main');
         panel.setAttribute('data-darkreader-ignore', '');
         panel.style.cssText = `
             position: fixed;
@@ -7721,7 +7990,7 @@
             flex-direction: column;
             overflow: hidden;
         `;
-        panel.innerHTML = `
+        panel.innerHTML = `${bpHeaderHtml}
             <style>@keyframes dh-bp-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}@keyframes dh-bp-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){#dh-wi-beatport-panel i{animation:none!important}}</style>
             <div class="dh-bp-sep" style="position:relative;padding:7px 8px;border-bottom:1px solid transparent;flex-shrink:0;">
                 <input type="text" id="dh-bp-query" value="${esc(`${artist || ''} ${title || ''}`.trim())}" placeholder="Search Beatport..." style="width:100%;font-size:11px;padding:5px 7px;border:1px solid transparent;border-radius:4px;box-sizing:border-box;outline:none;">
@@ -7732,9 +8001,19 @@
         document.body.appendChild(panel);
 
         const positionPanel = () => {
+            const hostPanel = document.getElementById('helper-panel');
+            const panelHeight = panel.offsetHeight || 380;
+            if (fromMainPanel && hostPanel) {
+                const hostRect = hostPanel.getBoundingClientRect();
+                const mainWidth = panel.offsetWidth || 290;
+                const top = Math.min(Math.max(8, hostRect.top - 1), window.innerHeight - panelHeight - 8);
+                const left = Math.min(Math.max(8, hostRect.right - mainWidth - 8), window.innerWidth - mainWidth - 8);
+                panel.style.top = `${top}px`;
+                panel.style.left = `${left}px`;
+                return;
+            }
             const wiOverlay = document.getElementById('dh-web-importer-overlay');
             const refRect = (wiOverlay || anchorEl).getBoundingClientRect();
-            const panelHeight = panel.offsetHeight || 380;
             const panelWidth = panel.offsetWidth || 290;
             let top = refRect.top + (refRect.height - panelHeight) / 2;
             top = Math.min(Math.max(8, top), window.innerHeight - panelHeight - 8);
@@ -7744,6 +8023,7 @@
             panel.style.left = `${left}px`;
         };
         positionPanel();
+        panel.querySelector('#dh-bp-close')?.addEventListener('click', wiCloseBeatportCatnoSearch);
 
         const queryInput = panel.querySelector('#dh-bp-query');
         const resultsEl   = panel.querySelector('#dh-bp-results');
@@ -7866,6 +8146,59 @@
             wiCloseBeatportCatnoSearch();
         };
         setTimeout(() => document.addEventListener('mousedown', _wiBeatportPanelCloseHandler, true), 0);
+    }
+
+    function openBeatportCatnoLookupFromPanel(e) {
+        const btn = e?.currentTarget || document.getElementById('beatport-catno-lookup');
+        const pageArtist = (document.querySelector('input[data-type="artist-name"]')?.value || '').trim();
+        const pageTitle = (document.querySelector('#release-title-input')?.value || '').trim();
+        const isDark = localStorage.getItem(STORAGE_KEYS.THEME_KEY) === 'dark';
+        wiOpenBeatportCatnoSearch(btn, pageArtist, pageTitle, (picked, pickedUrl) => {
+            wiApplyBeatportCatnoToPage(picked, pickedUrl);
+        }, isDark);
+    }
+
+    async function wiApplyBeatportCatnoToPage(catno, url) {
+        const catnoEl = document.querySelector('#catalog-number-input-0');
+        if (!catnoEl) { log('Catalog number field not found', 'warning'); return; }
+        const oldCatno = catnoEl.value || '';
+        setReactValue(catnoEl, catno);
+        log(`Catalog number: ${catno} (from Beatport)`, 'success');
+        let notesEl = null;
+        let oldNotes = '';
+        if (url) {
+            const notesSel = '#release-submission-notes-textarea';
+            notesEl = document.querySelector(notesSel);
+            if (!notesEl) {
+                try { notesEl = await withTimeout(wiWaitForElement(notesSel, 3000), 5000, 'Submission notes textarea'); } catch (e) {}
+            }
+            if (notesEl) {
+                oldNotes = notesEl.value || '';
+                const sourceLine = `Catalog number source: ${url}`;
+                const sourceLineRe = /^Catalog number source:.*$/m;
+                const next = sourceLineRe.test(oldNotes)
+                    ? oldNotes.replace(sourceLineRe, sourceLine)
+                    : (oldNotes.trimEnd() ? oldNotes.trimEnd() + '\n' + sourceLine : sourceLine);
+                wiSetTextareaValue(notesEl, next);
+                log('Submission Notes: catalog number source added', 'success');
+            } else {
+                log('Submission Notes: textarea not found', 'warning');
+            }
+        }
+        const notesChanged = !!notesEl && (notesEl.value || '') !== oldNotes;
+        if ((catnoEl.value || '') !== oldCatno || notesChanged) {
+            addActionToHistory({ type: 'catalogLookup', catnoEl, oldCatno, notesEl: notesChanged ? notesEl : null, oldNotes });
+        }
+        catnoEl.focus();
+    }
+
+    function revertCatalogLookupAction(action) {
+        const catnoEl = action.catnoEl?.isConnected ? action.catnoEl : document.querySelector('#catalog-number-input-0');
+        if (catnoEl) setReactValue(catnoEl, action.oldCatno || '');
+        if (action.notesEl) {
+            const notesEl = action.notesEl.isConnected ? action.notesEl : document.querySelector('#release-submission-notes-textarea');
+            if (notesEl) wiSetTextareaValue(notesEl, action.oldNotes || '');
+        }
     }
 
     async function wiParseTraxsource(url) {
@@ -15321,12 +15654,17 @@ html[data-deh-theme="dark"] #helper-fab {
   #helper-panel, #helper-fab, #helper-fab canvas { transition: none !important; animation: none !important; }
 }
 
-#helper-panel .dh-body { display: block; padding: 7px 7px 6px; background: var(--dh-content); border-radius: 0 0 calc(var(--dh-radius) - 1px) calc(var(--dh-radius) - 1px); }
+#helper-panel .dh-body { display: block; padding: 8px; background: var(--dh-content); border-radius: 0 0 calc(var(--dh-radius) - 1px) calc(var(--dh-radius) - 1px); }
 
-#helper-panel .dh-toolbar { display: flex; gap: 5px; margin-bottom: 5px; }
+#helper-panel .dh-toolbar { display: flex; gap: 0; margin-bottom: 4px; overflow: hidden; border: 1px solid var(--dh-btn-border); border-radius: 6px; background: var(--dh-btn); }
+#helper-panel .dh-toolbar:not(.dh-drawer) { margin-bottom: 0; }
 #helper-panel .dh-drawer  { flex-wrap: wrap; }
 #helper-panel .dh-tool-wrap { position: relative; flex: 1 1 0; min-width: 0; }
 #helper-panel .dh-tool-wrap > .dh-btn { width: 100%; height: 100%; }
+#helper-panel .dh-toolbar > .dh-btn,
+#helper-panel .dh-tool-wrap > .dh-btn { height: 32px; margin-bottom: 0; border: 0; border-radius: 0; background: transparent; }
+#helper-panel .dh-toolbar > .dh-btn:not(:first-child),
+#helper-panel .dh-toolbar > .dh-tool-wrap { border-left: 1px solid var(--dh-btn-border); }
 
 #helper-panel .dh-btn {
   display: flex;
@@ -15347,7 +15685,7 @@ html[data-deh-theme="dark"] #helper-fab {
   color: var(--dh-btn-text);
   transition: opacity .1s;
 }
-#helper-panel .dh-btn:not(:disabled):hover  { opacity: .85; }
+#helper-panel .dh-btn:not(:disabled):hover  { background: var(--dh-mini-bg); }
 #helper-panel .dh-btn:not(:disabled):active { opacity: .7; }
 
 #helper-panel .dh-icon-btn {
@@ -15359,11 +15697,13 @@ html[data-deh-theme="dark"] #helper-fab {
 }
 #helper-panel #additional-tools-toggle[aria-expanded="true"] { background: var(--dh-drawer-open); }
 #helper-panel #additional-tools-toggle[aria-expanded="true"] .dh-i { transform: rotate(180deg); }
+#helper-panel[data-drawer="open"] .dh-toolbar:not(.dh-drawer) { margin-bottom: 0; border-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+#helper-panel[data-drawer="open"] .dh-drawer { border-top-left-radius: 0; border-top-right-radius: 0; }
 
 #helper-panel .dh-divider {
   display: block;
   height: 1px;
-  margin: 5px 0;
+  margin: 4px 2px;
   border-radius: 1px;
   background: var(--dh-divider);
 }
@@ -15372,21 +15712,37 @@ html[data-deh-theme="dark"] #helper-fab {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 34px;
-  margin-bottom: 5px;
-  padding: 0 8px 0 10px;
+  height: 32px;
+  margin-bottom: 4px;
+  padding: 0 6px 0 10px;
   white-space: nowrap;
   line-height: 1;
   letter-spacing: .01em;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 500;
   border: 1px solid var(--dh-btn-border);
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--dh-btn);
   color: var(--dh-btn-text);
   transition: opacity .1s;
 }
 #helper-panel .dh-row:hover { opacity: .85; }
+#helper-panel .dh-extract .dh-row:last-child { margin-bottom: 0; }
+#helper-panel .dh-extract {
+  overflow: hidden;
+  border: 1px solid var(--dh-btn-border);
+  border-radius: 6px;
+  background: var(--dh-btn);
+}
+#helper-panel .dh-extract .dh-row {
+  height: 33px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+#helper-panel .dh-extract .dh-row + .dh-row { border-top: 1px solid var(--dh-divider); }
+#helper-panel .dh-extract .dh-row:hover { background: var(--dh-mini-bg); opacity: 1; }
 
 #helper-panel .dh-row-main {
   display: flex;
@@ -15397,7 +15753,6 @@ html[data-deh-theme="dark"] #helper-fab {
   height: 100%;
   text-align: left;
 }
-#helper-panel .dh-row-main { gap: 4px; }
 #helper-panel .dh-row-main .dh-i { width: 14px; height: 14px; }
 #helper-panel .dh-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
@@ -15406,8 +15761,8 @@ html[data-deh-theme="dark"] #helper-fab {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 30px;
-  height: 30px;
+  width: 26px;
+  height: 26px;
   border: .5px solid var(--dh-mini-border);
   border-radius: 5px;
   background: var(--dh-mini-bg);
@@ -15416,6 +15771,7 @@ html[data-deh-theme="dark"] #helper-fab {
   -webkit-user-select: none;
   transition: all .1s ease-in-out;
 }
+#helper-panel .dh-mini .dh-i { width: 15px; height: 15px; }
 #helper-panel .dh-mini:hover  { transform: scale(1.12); }
 #helper-panel .dh-mini:active { transform: scale(.9); }
 
@@ -15424,10 +15780,10 @@ html[data-deh-theme="dark"] #helper-fab {
   align-items: center;
   justify-content: center;
   flex: none;
-  height: 22px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border: 1px solid var(--dh-mini-border);
-  border-radius: 11px;
+  border-radius: 10px;
   background: var(--dh-mini-bg);
   color: var(--dh-off-ink);
   font-size: 10px;
@@ -15442,25 +15798,34 @@ html[data-deh-theme="dark"] #helper-fab {
 #helper-panel .dh-toggle:active { transform: scale(.94); }
 #helper-panel .dh-toggle[aria-checked="true"] { background: var(--dh-on); border-color: var(--dh-on-border); color: var(--dh-on-ink); }
 
-#helper-panel .dh-revert { display: flex; gap: 5px; }
-#helper-panel .dh-revert-btn { flex: 1; margin-bottom: 0; }
-#helper-panel .dh-revert-btn:disabled { opacity: .6; }
+#helper-panel .dh-revert { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--dh-btn-border); border-radius: 6px; background: var(--dh-btn); }
+#helper-panel .dh-revert-btn { position: relative; justify-content: center; height: 30px; margin-bottom: 0; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent; }
+#helper-panel .dh-revert-btn + .dh-revert-btn { border-left: 1px solid var(--dh-btn-border); }
+#helper-panel .dh-revert-btn:disabled { opacity: .45; }
+#helper-panel .dh-badge { display: inline-flex; position: absolute; top: 2px; right: 6px; align-items: center; justify-content: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: rgba(30, 102, 214, 0.07); border: 1px solid rgba(30, 102, 214, 0.22); color: #1e66d6; font-size: 9px; font-weight: 700; line-height: 1; }
+#helper-panel .dh-badge[data-n="0"] { display: none; }
+#helper-panel[data-theme="dark"] .dh-badge {
+  background: rgba(11, 95, 214, 0.10);
+  border: 1px solid rgba(11, 95, 214, 0.28);
+  color: #0b5fd6;
+}
 
 #helper-panel #track-info {
   display: block;
-  margin-top: 5px;
-  padding: 4px 8px;
-  border-radius: 4px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--dh-btn-border);
+  border-radius: 5px;
   background: var(--dh-info-bg);
   color: var(--dh-ok);
-  font-size: 13px;
+  font-size: 12px;
   text-align: center;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-#helper-panel #log-section { margin-top: 2px; }
+#helper-panel #log-section { margin-top: 4px; }
 #helper-panel .dh-log-toggle {
   display: flex;
   align-items: center;
@@ -15602,6 +15967,10 @@ html[data-deh-theme="dark"] #helper-fab {
 #dh-wi-preview .dh-wi-catno-lookup svg rect { fill: currentColor !important; }
 #dh-wi-beatport-panel { background: var(--dh-bp-bg) !important; border-color: var(--dh-bp-border) !important; color: var(--dh-bp-text) !important; }
 #dh-wi-beatport-panel .dh-bp-sep { border-color: var(--dh-bp-border) !important; }
+#dh-wi-beatport-panel.dh-bp-main { background: var(--dh-win-bg) !important; border-color: var(--dh-win-border) !important; border-radius: var(--dh-radius) !important; box-shadow: var(--dh-win-shadow) !important; }
+#dh-wi-beatport-panel .dh-bulk-head strong { color: var(--dh-title) !important; }
+#dh-bp-close { display: inline-flex; padding: 1px 4px; border: none; background: none; cursor: pointer; color: var(--dh-close) !important; opacity: .65 !important; transition: opacity .1s; }
+#dh-bp-close:hover { opacity: 1 !important; }
 #dh-wi-beatport-panel .dh-bp-text { color: var(--dh-bp-text) !important; }
 #dh-wi-beatport-panel .dh-bp-sub { color: var(--dh-bp-sub) !important; }
 #dh-wi-beatport-panel .dh-bp-accent { color: var(--dh-bp-accent) !important; }
@@ -15849,7 +16218,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
 #dh-bulk-chips .dh-chip { padding: 2px 6px; border-radius: 10px; font-size: 10px; }
 .dh-chip:hover { background: var(--dh-btn); }
 .dh-chip[aria-pressed="true"] { background: #0d6efd; border-color: #0d6efd; color: #fff; }
-.dh-chip:focus-visible, .dh-bulk-quick button:focus-visible, #dh-bulk-close:focus-visible {
+.dh-chip:focus-visible, .dh-bulk-quick button:focus-visible, #dh-bulk-close:focus-visible, #dh-bp-close:focus-visible {
   outline: 2px solid rgba(79, 140, 255, .75);
   outline-offset: 1px;
 }
@@ -15922,6 +16291,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
     <symbol id="dh-i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
     <symbol id="dh-i-tracklist" viewBox="0 0 24 24"><path d="M11 12H3"/><path d="M16 6H3"/><path d="M16 18H3"/><path d="M18 9v6"/><path d="M21 12h-6"/></symbol>
     <symbol id="dh-i-caps" viewBox="0 0 24 24"><path d="m3 15 4-8 4 8"/><path d="M4 13h6"/><circle cx="18" cy="12" r="3"/><path d="M21 9v6"/></symbol>
+    <symbol id="dh-i-catsearch" viewBox="0 0 24 24"><path d="M17.25 17.25 21.75 21.75"/><path d="M3 10.5C3 6.36 6.36 3 10.5 3S18 6.36 18 10.5 14.64 18 10.5 18 3 14.64 3 10.5Z"/><path d="M10.5 10.5h.01"/><path d="M9.75 10.5H7.5"/><path d="M10.5 9.75V7.5"/></symbol>
     <symbol id="dh-i-save" viewBox="0 0 24 24"><path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/></symbol>
     <symbol id="dh-i-more" viewBox="0 0 24 24"><path d="m6 17 5-5-5-5"/><path d="m13 17 5-5-5-5"/></symbol>
     <symbol id="dh-i-positions" viewBox="0 0 24 24"><path d="M10 12h11"/><path d="M10 18h11"/><path d="M10 6h11"/><path d="M4 10h2"/><path d="M4 6h1v4"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></symbol>
@@ -15947,6 +16317,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
     <symbol id="dh-i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
     <symbol id="dh-i-loader" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></symbol>
     <symbol id="dh-i-rename" viewBox="0 0 24 24"><path d="M5 4h1a3 3 0 0 1 3 3 3 3 0 0 1 3-3h1"/><path d="M13 20h-1a3 3 0 0 1-3-3 3 3 0 0 1-3 3H5"/><path d="M5 16H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1"/><path d="M13 8h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7"/><path d="M9 7v10"/></symbol>
+    <symbol id="dh-i-rotate" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
   </defs>
 </svg>
 
@@ -15967,7 +16338,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
       <button id="capitalize-all" class="dh-btn dh-icon-btn" type="button" data-menu="capitalize-all-menu" aria-haspopup="menu" aria-expanded="false" title="Capitalize artists, label/company, joiners, titles and credits" aria-label="Capitalize"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-caps"/></svg></button>
       <div id="capitalize-all-menu" class="dh-menu" role="menu" hidden></div>
     </div>
-    <button id="save-all-fields" class="dh-btn dh-icon-btn" type="button" title="Save / edit all track artists and credits" aria-label="Save all fields"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-save"/></svg></button>
+    <button id="beatport-catno-lookup" class="dh-btn dh-icon-btn" type="button" title="Search Beatport for the catalog number and enter it on this page" aria-label="Beatport catalog number lookup"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-catsearch"/></svg></button>
     <button id="additional-tools-toggle" class="dh-btn dh-icon-btn" type="button" aria-expanded="false" aria-controls="additional-tools-dropdown" title="Additional tools" aria-label="Additional tools"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-more"/></svg></button>
   </div>
 
@@ -16007,6 +16378,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
 
   <hr class="dh-divider">
 
+  <div class="dh-extract">
   <div class="dh-row">
     <button id="extract-artists" class="dh-row-main" type="button" title="Extract artists from track titles and add them as track artists"><svg class="dh-i" aria-hidden="true" focusable="false"><use href="#dh-i-user"/></svg><span class="dh-label">Extract Artists</span></button>
     <button id="swap-artist-title" class="dh-mini" type="button" title="Swap artist ↔ title for all tracks" aria-label="Swap artist and title"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-swap"/></svg></button>
@@ -16025,6 +16397,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
     <button id="extract-remixers-optional-only" class="dh-mini" type="button" title="Extract optional patterns only" aria-label="Extract optional remix patterns only"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-music2"/></svg></button>
     <button id="toggle-remix-optional" class="dh-toggle" type="button" role="switch" aria-checked="false" title="Automatically extract optional patterns">Auto</button>
   </div>
+  </div>
   <div id="extract-remixers-menu" class="dh-menu dh-menu--wrap" role="menu" hidden>
     <button id="extract-remixers-default" class="dh-menu-item" role="menuitem" type="button">Pattern Mode e.g., "Title (Artist Remix)"</button>
     <button id="extract-remixers-artist-only" class="dh-menu-item" role="menuitem" type="button">Non-Pattern Mode e.g., "Title (Artist)"</button>
@@ -16033,8 +16406,9 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
   <hr class="dh-divider">
 
   <div class="dh-revert">
-    <button id="revert-last" class="dh-btn dh-revert-btn" type="button" title="Revert last action" disabled><svg class="dh-i" aria-hidden="true" focusable="false"><use href="#dh-i-undo"/></svg><span id="revert-label">Revert (0)</span></button>
-    <button id="revert-all" class="dh-btn dh-revert-btn" type="button" title="Revert all actions" disabled><svg class="dh-i" aria-hidden="true" focusable="false"><use href="#dh-i-undo"/></svg><span>Revert All</span></button>
+    <button id="revert-last" class="dh-btn dh-revert-btn" type="button" title="Revert last action" aria-label="Revert last action" disabled><svg class="dh-i" aria-hidden="true" focusable="false"><use href="#dh-i-undo"/></svg><span id="revert-badge" class="dh-badge" data-n="0" aria-hidden="true">0</span></button>
+    <button id="revert-all" class="dh-btn dh-revert-btn" type="button" title="Revert all actions" aria-label="Revert all actions" disabled><svg class="dh-i" aria-hidden="true" focusable="false"><use href="#dh-i-rotate"/></svg></button>
+    <button id="save-all-fields" class="dh-btn dh-revert-btn dh-revert-save" type="button" title="Save / edit all track artists and credits" aria-label="Save all fields"><svg class="dh-i dh-i--lg" aria-hidden="true" focusable="false"><use href="#dh-i-save"/></svg></button>
   </div>
 
   <div id="track-info" role="status" aria-live="polite">Ready</div>
@@ -16130,10 +16504,10 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
 
     function updateRevertButtons() {
         const count = state.actionHistory.filter(a => a.type !== 'webImport').length;
-        const label   = document.getElementById('revert-label');
+        const badge   = document.getElementById('revert-badge');
         const lastBtn = document.getElementById('revert-last');
         const allBtn  = document.getElementById('revert-all');
-        if (label)   label.textContent = `Revert (${count})`;
+        if (badge)   { badge.textContent = count > 99 ? '99+' : String(count); badge.dataset.n = String(count); }
         if (lastBtn) lastBtn.disabled = count === 0;
         if (allBtn)  allBtn.disabled  = count === 0;
     }
@@ -16367,7 +16741,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
             await setInfoProcessing();
             if (editableItemsFn) {
                 const editableItems = editableItemsFn();
-                await openSavedLinksIfNeeded(editableItems);
+                await openSavedLinksIfNeeded(editableItems, { onlyNeedingCapitalization: true });
             } else {
             }
             if (openContainersFn) {
@@ -16560,6 +16934,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
         on('web-import',         openWebImporter);
         on('tracklist-import',   openTracklistImporter);
         on('save-all-fields',    saveAllFields);
+        on('beatport-catno-lookup', openBeatportCatnoLookupFromPanel);
         on('bulk-rename',        openBulkRename);
         on('extract-artists',    extractArtists);
         on('extract-featuring',  extractFeaturing);
@@ -16627,6 +17002,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
                 drawer.hidden = !willOpen;
                 drawerBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
                 drawerBtn.title = willOpen ? 'Hide additional tools' : 'Additional tools';
+                if (willOpen) panel.setAttribute('data-drawer', 'open'); else panel.removeAttribute('data-drawer');
                 closePanelMenus();
             });
         }
