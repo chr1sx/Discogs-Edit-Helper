@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Discogs Edit Helper
 // @namespace    https://github.com/chr1sx/Discogs-Edit-Helper
-// @version      2.3
+// @version      2.3.1
 // @description  Imports metadata from web stores and plain-text tracklists, extracts info from titles and assigns data to the appropriate fields
 // @author       chr1sx
 // @match        https://www.discogs.com/release/edit/*
@@ -1707,6 +1707,7 @@
         const featPattern = buildFeaturingPattern();
         const remixTerminatorPattern = getAllRemixTokensRegex();
         const pendingByRow = new WeakMap();
+        const _qm = state.importQuotedCredits !== false ? createQuotedNameMasker() : null;
 
         function normalizeForCompare(name) {
             if (!name) return '';
@@ -1747,7 +1748,8 @@
                     }
                 }
 
-                const parts = splitArtistsByConfiguredPatterns(featArtistsText);
+                const parts = splitArtistsByConfiguredPatterns(_qm ? _qm.mask(featArtistsText, true) : featArtistsText)
+                    .map(p => _qm ? _qm.unmaskName(p) : p);
                 if (parts.length === 0) continue;
 
                 const savedExtras = getSavedCreditsInRow(row, 'extra');
@@ -2752,6 +2754,8 @@
         const remixByRegexFull = new RegExp(`\\b(?:${remixByPatternWordsForRegex})\\b`, 'i');
         const remixByPatternWords = optionalOnly ? '' : remixByPatternWordsForRegex;
         const splitterRegex = buildSplitterRegexNoGlobal();
+        const _qm = state.importQuotedCredits !== false ? createQuotedNameMasker() : null;
+
         const remixAnyPattern = [remixPatternWords, remixByPatternWords].filter(Boolean).join('|');
         const remixAnyRegex = remixAnyPattern ? new RegExp(`\\b(?:${remixAnyPattern})\\b`, 'i') : null;
 
@@ -2796,6 +2800,7 @@
             if (!titleInput) continue;
             let title = (titleInput.value || '').trim();
             if (!title) continue;
+            if (_qm) title = _qm.mask(title, true);
             if (!/[\(\[\uFF08\uFF3B]/.test(title)) {
                 const dashMatch = title.match(/^(.+?)\s*[\u2013\u2014-]\s+(.+)$/);
                 if (dashMatch && remixAnyRegex && remixAnyRegex.test(dashMatch[2])) {
@@ -2847,6 +2852,7 @@
                         }
                         if (remixes.length === 0) continue;
                         remixes.forEach(r => {
+                            if (_qm) r = _qm.unmaskName(r);
                             const n = normalizeForCompare(r);
                             if (!alreadyPresent.has(n)) { remixersForThisTrack.push(r); alreadyPresent.add(n); }
                             else if (!remixersForThisTrack.includes(r)) foundButAlreadyEntered++;
@@ -2937,6 +2943,7 @@
 
                     if (remixes.length > 0) {
                         remixes.forEach(r => {
+                            if (_qm) r = _qm.unmaskName(r);
                             const n = normalizeForCompare(r);
                             if (!alreadyPresent.has(n)) { remixersForThisTrack.push(r); alreadyPresent.add(n); }
                             else if (!remixersForThisTrack.includes(r)) foundButAlreadyEntered++;
@@ -2969,6 +2976,7 @@
 
                     if (remixes.length > 0) {
                         remixes.forEach(r => {
+                            if (_qm) r = _qm.unmaskName(r);
                             const n = normalizeForCompare(r);
                             if (!alreadyPresent.has(n)) {
                                 remixersForThisTrack.push(r);
@@ -3002,7 +3010,8 @@
                         }
 
                         if (lastArtist) {
-                            const cleaned = cleanupArtistName(lastArtist, true);
+                            let cleaned = cleanupArtistName(lastArtist, true);
+                            if (_qm) cleaned = _qm.unmaskName(cleaned);
                             if (cleaned) {
                                 const n = normalizeForCompare(cleaned);
                                 if (!alreadyPresent.has(n)) {
@@ -3083,6 +3092,8 @@
         const remixAnyRegex = remixAnyPattern ? new RegExp(`\\b(?:${remixAnyPattern})\\b`, 'i') : null;
         const featPatternSrc = buildFeaturingPattern();
         const featRegex = featPatternSrc ? new RegExp(featPatternSrc, 'i') : null;
+        const _qm = state.importQuotedCredits !== false ? createQuotedNameMasker() : null;
+
 
         let trackRows = getTrackInputRows();
 
@@ -3102,8 +3113,9 @@
             const row = trackRows[i];
             const titleInput = row.querySelector('input[data-type="track-title"], input[id*="track-title"]');
             if (!titleInput) continue;
-            const title = (titleInput.value || '').trim();
+            let title = (titleInput.value || '').trim();
             if (!title) continue;
+            if (_qm) title = _qm.mask(title, true);
 
             const containerRegex = /([\(\[\uFF08\uFF3B]\s*(.*?)\s*[\)\]\uFF09\uFF3D])/g;
             let m;
@@ -3125,7 +3137,8 @@
                 if (remixAnyRegex && remixAnyRegex.test(inner)) continue;
                 if (featRegex && featRegex.test(inner)) continue;
 
-                const parts = splitArtistsByConfiguredPatterns(inner);
+                const parts = splitArtistsByConfiguredPatterns(_qm ? _qm.mask(inner, true) : inner)
+                    .map(r => _qm ? _qm.unmaskName(r) : r);
                 parts.forEach(r => {
                     const n = normalizeForCompare(r);
                     if (!alreadyPresent.has(n)) { remixersForThisTrack.push(r); alreadyPresent.add(n); }
@@ -6335,7 +6348,7 @@
         };
         const tokenRe = /QXQ([A-Z]{1,2})QXQ/gi;
         const wholeTokenRe = /^QXQ([A-Z]{1,2})QXQ$/i;
-        const mask = (line) => {
+        const mask = (line, allowWhole = false) => {
             if (!line || typeof line !== 'string') return line;
             let out = '';
             let i = 0;
@@ -6351,7 +6364,7 @@
                     if (end > 0) {
                         const inner = line.slice(i + 1, end).trim();
                         const entireLine = !line.slice(0, i).trim() && !line.slice(end + 1).replace(/[\s.,;:!]+/g, '');
-                        if (!entireLine && inner.length >= 2 && inner.length <= 80 && /\p{L}/u.test(inner) && !/\bby\b/i.test(inner) && !normalizeCreditRole(inner)) {
+                        if ((allowWhole || !entireLine) && inner.length >= 2 && inner.length <= 80 && /\p{L}/u.test(inner) && !/\bby\b/i.test(inner) && !normalizeCreditRole(inner)) {
                             store.push({ full: line.slice(i, end + 1), inner });
                             out += encode(store.length - 1);
                             i = end + 1;
@@ -10929,6 +10942,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
         const splitterRegex = buildSplitterRegexNoGlobal();
         const remixAnyPattern = [remixPatternWords, remixByPatternWords].filter(Boolean).join('|');
         const remixAnyRegex = remixAnyPattern ? new RegExp(`\\b(?:${remixAnyPattern})\\b`, 'i') : null;
+        const _qm = state.importQuotedCredits !== false ? createQuotedNameMasker() : null;
 
         function normalizeForCompare(name) {
             if (!name) return '';
@@ -10953,6 +10967,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
         for (let i = 0; i < tracks.length; i++) {
             let title = (tracks[i].title || '').trim();
             if (!title) continue;
+            if (_qm) title = _qm.mask(title, true);
             if (!/[\(\[\uFF08\uFF3B]/.test(title)) {
                 const dashMatch = title.match(/^(.+?)\s*[\u2013\u2014-]\s+(.+)$/);
                 if (dashMatch && remixAnyRegex && remixAnyRegex.test(dashMatch[2])) {
@@ -11028,7 +11043,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
                         }
                     }
                 }
-                remixes.filter(r => !isNonArtistRemixTerm(r)).forEach(r => { const n = normalizeForCompare(r); if (!seen.has(n)) { seen.add(n); results.push({ name: r, roles: ['Remix'], trackPositions: pos }); } });
+                remixes.filter(r => !isNonArtistRemixTerm(r)).forEach(r => { r = _qm ? _qm.unmaskName(r) : r; const n = normalizeForCompare(r); if (!seen.has(n)) { seen.add(n); results.push({ name: r, roles: ['Remix'], trackPositions: pos }); } });
             }
         }
         return results;
@@ -11042,6 +11057,8 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
         const featPattern = buildFeaturingPattern();
         const remixTerminatorPattern = getAllRemixTokensRegex();
         const results = [];
+        const _qm = state.importQuotedCredits !== false ? createQuotedNameMasker() : null;
+
 
         function normalizeForCompare(name) {
             if (!name) return '';
@@ -11059,7 +11076,8 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
                 if (tracksLookUnsplit && !isInsideBracketsAt(title, match.index)) continue;
                 let featArtistsText = match[2].trim();
                 if (!featArtistsText) continue;
-                const parts = splitArtistsByConfiguredPatterns(featArtistsText);
+                const parts = splitArtistsByConfiguredPatterns(_qm ? _qm.mask(featArtistsText, true) : featArtistsText)
+                    .map(p => _qm ? _qm.unmaskName(p) : p);
                 parts.forEach(p => {
                     const n = normalizeForCompare(p);
                     if (!seen.has(n)) { seen.add(n); results.push({ name: p, roles: ['Featuring'], trackPositions: pos }); }
