@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Discogs Edit Helper
 // @namespace    https://github.com/chr1sx/Discogs-Edit-Helper
-// @version      2.3.1
+// @version      2.3.2
 // @description  Imports metadata from web stores and plain-text tracklists, extracts info from titles and assigns data to the appropriate fields
 // @author       chr1sx
 // @match        https://www.discogs.com/release/edit/*
@@ -4739,6 +4739,7 @@
         if (!addSelect || !addButton) { log('Could not find Add Tracks controls', 'error'); return false; }
 
         const hideStyle = document.createElement('style');
+        hideStyle.className = 'darkreader';
         hideStyle.textContent = [
             'tfoot select { visibility: hidden !important; }',
             'tfoot select + button { visibility: hidden !important; }',
@@ -4777,6 +4778,7 @@
         if (tracklistEl) tracklistEl.style.visibility = 'hidden';
 
         const hideMenuStyle = document.createElement('style');
+        hideMenuStyle.className = 'darkreader';
         hideMenuStyle.textContent = 'ul.action_menu { visibility: hidden !important; pointer-events: none !important; }';
         document.head.appendChild(hideMenuStyle);
 
@@ -6995,6 +6997,8 @@
             .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
             .split('\n').map(l => l.trim()).filter(Boolean);
 
+        const isReleaseDateLine = (l) => /^release[sd]?\b/i.test(l.trim())
+            && (/\b(?:19|20)\d{2}\b/.test(l) || /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i.test(l));
         const expandInlineTrackLists = (lines) => {
             const inlineRe = /(?<!\d),\s*(?=(?:(?:Tracks?|Tacks?|Tracsk?|Traks?|Trakcs?|Trcaks?|Tarck s?)\s+)?\d+\s+(?!\d|[&]|and\s).*?\bby\b)/i;
             return lines.flatMap(l => {
@@ -7101,7 +7105,7 @@
         if (creditsEl) {
             const METADATA_LABEL_RE = /^(?:label|catalog(?:ue)?(?:\s*(?:number|no\.?|#))?|cat\.?\s*(?:no\.?|nr\.?|number|#)?|format|released?(?:\s+date)?|release\s+date|country|genre|styles?|barcode|matrix|runout|spars\s*code|price|packaging|edition)\s*:/i;
             const TRACKLIST_ENTRY_RE = /^\d{1,3}[.)]\s+\S/;
-            const creditsLines = joinContinuations(expandInlineTrackLists(toLines(creditsEl))).filter(l => {
+            const creditsLines = joinContinuations(expandInlineTrackLists(toLines(creditsEl).filter(l => !isReleaseDateLine(l)))).filter(l => {
                 if (METADATA_LABEL_RE.test(l.trim())) return false;
                 if (TRACKLIST_ENTRY_RE.test(l.trim())) return false;
                 return true;
@@ -7112,7 +7116,7 @@
 
         const aboutEl = doc.querySelector('div.tralbumData.tralbum-about');
         if (aboutEl) {
-            const aboutLines = joinContinuations(expandInlineTrackLists(toLines(aboutEl)));
+            const aboutLines = joinContinuations(expandInlineTrackLists(toLines(aboutEl).filter(l => !isReleaseDateLine(l))));
             const METADATA_LABEL_RE = /^(?:label|catalog(?:ue)?(?:\s*(?:number|no\.?|#))?|cat\.?\s*(?:no\.?|nr\.?|number|#)?|format|released?(?:\s+date)?|release\s+date|country|genre|styles?|barcode|matrix|runout|spars\s*code|price|packaging|edition)\s*:/i;
             const TRACKLIST_ENTRY_RE = /^\d{1,3}[.)]\s+\S/;
             const creditLike = aboutLines.filter(l => {
@@ -8004,7 +8008,7 @@
             overflow: hidden;
         `;
         panel.innerHTML = `${bpHeaderHtml}
-            <style>@keyframes dh-bp-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}@keyframes dh-bp-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){#dh-wi-beatport-panel i{animation:none!important}}</style>
+            <style class="darkreader">@keyframes dh-bp-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}@keyframes dh-bp-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){#dh-wi-beatport-panel i{animation:none!important}}</style>
             <div class="dh-bp-sep" style="position:relative;padding:7px 8px;border-bottom:1px solid transparent;flex-shrink:0;">
                 <input type="text" id="dh-bp-query" value="${esc(`${artist || ''} ${title || ''}`.trim())}" placeholder="Search Beatport..." style="width:100%;font-size:11px;padding:5px 7px;border:1px solid transparent;border-radius:4px;box-sizing:border-box;outline:none;">
                 <div id="dh-bp-bar" style="position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;opacity:0;pointer-events:none;transition:opacity .15s;"><i class="dh-bp-accentbg" style="display:block;height:100%;width:35%;border-radius:2px;animation:dh-bp-slide 1.3s ease-in-out infinite;"></i></div>
@@ -10718,7 +10722,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
                 <div style="font-size: 12px; opacity: 0.5; margin-top: 10px;">Keep this page active during the process</div>
                 <div id="dh-shield-eta" style="font-size: 12px; opacity: 0.42; margin-top: 8px; min-height: 16px;"></div>
                 <div style="margin-top: 22px; width: 50px; height: 50px; border: 5px solid rgba(0,0,0,0.1); border-top-color: #28a745; border-radius: 50%; animation: dh-spin 1s linear infinite;"></div>
-                <style>@keyframes dh-spin { to { transform: rotate(360deg); } }</style>
+                <style class="darkreader">@keyframes dh-spin { to { transform: rotate(360deg); } }</style>
             `;
             processingOverlay.setAttribute('tabindex', '-1');
             document.body.appendChild(processingOverlay);
@@ -10727,6 +10731,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
 
         if (!shield) {
             shield = document.createElement('style');
+            shield.className = 'darkreader';
             shield.id = 'dh-import-shield-style';
             shield.textContent = `
                 form.release_editor, #page_content > .content_area, .release_edit_block, #page {
@@ -11396,7 +11401,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
     function wiLoadingHtml() {
         const base = 'all:initial;display:block;box-sizing:border-box;margin:0;padding:0;';
         const ring = delay => `<div style="${base}position:absolute;top:50%;left:50%;width:6px;height:6px;transform:translate(-50%,-50%);border:1px solid #1a6fbf;border-radius:50%;opacity:0;animation:dh-wi-ripple 3s cubic-bezier(.25,.8,.25,1) infinite;animation-delay:${delay}s;"></div>`;
-        return `<style>@keyframes dh-wi-ripple{0%{width:6px;height:6px;opacity:.6}100%{width:36px;height:36px;opacity:0}}@media (prefers-reduced-motion:reduce){[data-l="load"] div{animation:none!important}}</style>` +
+        return `<style class="darkreader">@keyframes dh-wi-ripple{0%{width:6px;height:6px;opacity:.6}100%{width:36px;height:36px;opacity:0}}@media (prefers-reduced-motion:reduce){[data-l="load"] div{animation:none!important}}</style>` +
             `<div data-l="load" style="display:flex;align-items:center;justify-content:center;gap:10px;min-height:43px;">` +
                 `<div style="${base}display:flex;align-items:center;justify-content:center;width:38px;height:38px;flex-shrink:0;pointer-events:none;">` +
                     `<div style="${base}position:relative;width:8px;height:8px;border-radius:50%;background:#1a6fbf;box-shadow:0 0 6px #1a6fbf;opacity:.8;">` +
@@ -11426,7 +11431,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
                 `<i style="${sk}height:8px;width:${w}%;"></i>` +
                 `<i style="${sk}width:30px;height:11px;margin-left:auto;flex-shrink:0;"></i>` +
             `</div>`).join('');
-        return `<style>@keyframes dh-wi-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}@keyframes dh-wi-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){[data-l],[data-l] *{animation:none!important}}</style>` +
+        return `<style class="darkreader">@keyframes dh-wi-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}@keyframes dh-wi-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}@media (prefers-reduced-motion:reduce){[data-l],[data-l] *{animation:none!important}}</style>` +
             `<div data-l="head" data-kind="${kind}" style="position:relative;display:flex;align-items:center;gap:8px;padding:0 0 5px;margin-bottom:3px;border-bottom:1px solid rgba(128,128,128,.3);font-size:11px;">` +
                 `<span style="width:13px;margin:0 -2px 0 0;flex-shrink:0;"></span>` +
                 `<strong data-l="count" style="flex:1;font-weight:600;">Loading ${kind}…</strong>` +
@@ -11640,7 +11645,7 @@ function wiConvertImageToJpeg(blob, maxDim = 600) {
 
         previewEl.style.display = 'block';
         previewEl.innerHTML =
-            `<style>@keyframes dh-wi-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}[data-b='albums']:hover,[data-b='tracks']:hover,[data-b='open']:hover,[data-b='stop']:hover,[data-b='more']:hover{text-decoration:underline!important}</style>` +
+            `<style class="darkreader">@keyframes dh-wi-slide{0%{transform:translateX(-100%)}100%{transform:translateX(300%)}}[data-b='albums']:hover,[data-b='tracks']:hover,[data-b='open']:hover,[data-b='stop']:hover,[data-b='more']:hover{text-decoration:underline!important}</style>` +
             `<div style="position:relative;display:flex;align-items:center;gap:6px;padding:0 0 5px;margin-bottom:3px;border-bottom:1px solid rgba(128,128,128,.3);font-size:11px;">` +
                 `<input type="checkbox" data-b="master" title="Select / deselect all" style="margin:0 -2px 0 0;flex-shrink:0;cursor:pointer;">` +
                 `<strong data-b="count" style="flex:1;min-width:0;margin-right:10px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></strong>` +
@@ -16497,6 +16502,7 @@ html[data-deh-theme="dark"] #dh-config-overlay span[style*="text-transform"] { c
         let style = document.getElementById('discogs-helper-panel-styles');
         if (!style) {
             style = document.createElement('style');
+            style.className = 'darkreader';
             style.id = 'discogs-helper-panel-styles';
             document.head.appendChild(style);
         }
